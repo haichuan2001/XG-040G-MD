@@ -301,3 +301,76 @@ printf 'airoha_dhcp_lan_ignore %d\n' "${df_ign:-0}"
 rtp_up=0
 pgrep -x rtp2httpd >/dev/null 2>&1 && rtp_up=1
 printf 'airoha_rtp2httpd_up %d\n' "$rtp_up"
+
+# 6. AN7581 Frame Engine 硬件寄存器（PSE 共享缓冲 / GDM1,2,4 / CDM1,2 硬件转发占比与丢弃）+ EIP93
+eip93_ok=0
+[ -d /sys/module/crypto_hw_eip93 ] && [ -c /dev/crypto ] && eip93_ok=1
+printf 'airoha_eip93_available %d\n' "$eip93_ok"
+
+if command -v devmem >/dev/null 2>&1 && [ -r /dev/mem ]; then
+  _rd32() {
+    local v
+    v=$(devmem "$1" 2>/dev/null) || return 1
+    case "$v" in
+      0x[0-9a-fA-F]*) printf '%u' "$(( v ))" ;;
+      *) return 1 ;;
+    esac
+  }
+
+  # PSE Shared Buffer (FE+0x104 cur, FE+0x100 peak)
+  if psb=$(_rd32 0x1fb50104); then
+    pse_used=$(( (psb >> 16) & 0x7FFF ))
+    pse_free=$(( psb & 0x7FFF ))
+    printf 'airoha_fe_pse_shared_buf_used %u\n' "$pse_used"
+    printf 'airoha_fe_pse_shared_buf_free %u\n' "$pse_free"
+    if pk=$(_rd32 0x1fb50100); then
+      printf 'airoha_fe_pse_shared_buf_peak %u\n' "$(( (pk >> 16) & 0x7FFF ))"
+    fi
+  fi
+
+  # GDM1 (GSW) / GDM2 (PON) / GDM4 (2.5G LAN1)
+  for spec in "1:gsw:0x1fb50600" "2:pon:0x1fb51600" "4:lan1:0x1fb52600"; do
+    gid=${spec%%:*}
+    rest=${spec#*:}
+    grole=${rest%%:*}
+    gbase=${rest#*:}
+    if v=$(_rd32 "$(printf '0x%x' $(( gbase + 0x04 )))"); then
+      printf 'airoha_fe_gdm_tx_packets_total{gdm="%s",role="%s"} %u\n' "$gid" "$grole" "$v"
+    fi
+    if v=$(_rd32 "$(printf '0x%x' $(( gbase + 0x08 )))"); then
+      printf 'airoha_fe_gdm_tx_drops_total{gdm="%s",role="%s"} %u\n' "$gid" "$grole" "$v"
+    fi
+    if v=$(_rd32 "$(printf '0x%x' $(( gbase + 0x48 )))"); then
+      printf 'airoha_fe_gdm_rx_packets_total{gdm="%s",role="%s"} %u\n' "$gid" "$grole" "$v"
+    fi
+    for dspec in "rx:0x4c" "rc:0x50" "over:0x54" "err:0x58"; do
+      dname=${dspec%%:*}
+      doff=${dspec#*:}
+      if v=$(_rd32 "$(printf '0x%x' $(( gbase + doff )))"); then
+        printf 'airoha_fe_gdm_rx_drops_total{gdm="%s",role="%s",reason="%s"} %u\n' "$gid" "$grole" "$dname" "$v"
+      fi
+    done
+  done
+
+  # CDM1 (LAN) / CDM2 (WAN): TX / CPU path / HWF / HWFFAST / Drops
+  for spec in "1:lan:0x1fb50580" "2:wan:0x1fb51580"; do
+    cid=${spec%%:*}
+    rest=${spec#*:}
+    crole=${rest%%:*}
+    cbase=${rest#*:}
+    for cspec in \
+      "tx:0x00" \
+      "rx_cpu:0x10" \
+      "rx_hwf:0x14" \
+      "rx_hwffast:0x18" \
+      "rx_cpu_drops:0x20" \
+      "rx_hwf_drops:0x24" \
+      "rx_hwffast_drops:0x28"; do
+      cname=${cspec%%:*}
+      coff=${cspec#*:}
+      if v=$(_rd32 "$(printf '0x%x' $(( cbase + coff )))"); then
+        printf 'airoha_fe_cdm_%s_packets_total{cdm="%s",role="%s"} %u\n' "$cname" "$cid" "$crole" "$v"
+      fi
+    done
+  done
+fi
