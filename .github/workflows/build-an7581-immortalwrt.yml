@@ -155,6 +155,13 @@ jobs:
       run: |
         cd openwrt
         ./scripts/feeds install -a
+        # immortalwrt/packages 上游已将 ttyd 升至 PKG_RELEASE:=2 并合入 libuv/lws5 修复，
+        # 移除 naoki66 仓库内已过时的 ttyd Makefile 补丁，避免 apply-feed-patches.sh 冲突退出。
+        if [ -f feeds/packages/utils/ttyd/patches/110-run-libuv-loop-directly.patch ] && \
+           [ -f patches/feeds/packages/utils/ttyd/100-use-repo-patch-dir.patch ]; then
+          echo "Dropping obsolete upstream feed patch: patches/feeds/packages/utils/ttyd/100-use-repo-patch-dir.patch"
+          rm -f patches/feeds/packages/utils/ttyd/100-use-repo-patch-dir.patch
+        fi
         [ -f scripts/fix-stale-golang-host.sh ] && bash scripts/fix-stale-golang-host.sh
         [ -f scripts/select-feed-providers.sh ] && FEED_PATCHES_STRICT=1 bash scripts/select-feed-providers.sh
         [ -f scripts/apply-feed-patches.sh ] && FEED_PATCHES_STRICT=1 bash scripts/apply-feed-patches.sh

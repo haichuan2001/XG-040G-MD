@@ -12,6 +12,10 @@ set -eu
 	exit 1
 }
 
+# naoki66 仓库根目录自带 feeds.conf，scripts/feeds 会优先读取它并忽略 feeds.conf.default；
+# 删掉 feeds.conf 让所有 feed 统一以修改后的 feeds.conf.default 为准。
+rm -f feeds.conf
+
 # 1. pon_drivers 指向 pbs05/openwrt-pon-drivers（pin 在已验证通过 #49 dry-run 的最新上游分支）
 sed -i 's|^src-git pon_drivers .*|src-git pon_drivers https://github.com/pbs05/openwrt-pon-drivers.git|' feeds.conf.default
 
