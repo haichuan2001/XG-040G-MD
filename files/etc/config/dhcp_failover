@@ -1,0 +1,19 @@
+# 主 DNS/DHCP 服务器离线自动接管配置
+# 出厂默认关闭（enabled='0'），避免首次刷机上线时误关闭光猫自身 DHCP 导致无法获取 IP。
+# 接入局域网且主 DNS/DHCP 服务器（如 192.168.1.2）就绪后，执行：
+#   uci set dhcp_failover.main.enabled='1'
+#   uci commit dhcp_failover
+#   /etc/init.d/dhcp-failover restart
+
+config failover 'main'
+	option enabled '0'
+	option primary_host '192.168.1.2'
+	option primary_port '53'
+	option check_interval '15'
+	option fail_threshold '3'
+	option recover_threshold '3'
+	option probe_timeout '2'
+	option dhcp_section 'lan'
+	option failover_leasetime '5m'
+	# 留空表示接管时下发光猫自身 IP 作为 DNS；也可填逗号分隔地址，如 '192.168.1.1,223.5.5.5'
+	option failover_dns ''

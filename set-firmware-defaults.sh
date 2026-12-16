@@ -1,10 +1,16 @@
 #!/bin/sh
 # 阶段: make defconfig 之后、make download 与正式编译之前
 #       (工作流步骤 "Load custom config" 末尾, cwd = openwrt/)
-# 用途: 改用固件的出厂默认值。改的是源码树里会被装进 rootfs 的文件, 构建期改一次即随固件走,
-#       用户侧恢复出厂或 sysupgrade -n 之后仍是这里的值 —— 这是它和"运行时 uci 改"的区别。
-# 注意: 本脚本被本分支三份编译目标 (an7581 / an7581-gpon / an7583-gpon) 共用,
-#       改动对三份产出同时生效; 只想给某台设备单独设默认值时, 先想清楚这个共用前提。
+# 用途: 校验出厂默认设置（XG-040G-MD 在 naoki66 底座下默认管理 IP 即为 192.168.1.1，此处不再改写）。
+set -eu
 
-# Modify default IP (取消注释并修改为你需要的地址)
-sed -i 's/192.168.1.1/10.0.0.1/g' package/base-files/files/bin/config_generate
+# 兜底确保 files/ 里的自定义脚本具备可执行权限
+for f in \
+	files/usr/sbin/dhcp-failover \
+	files/etc/init.d/dhcp-failover \
+	files/etc/uci-defaults/99-dhcp-failover \
+	files/etc/uci-defaults/99-pon-identity; do
+	[ -f "$f" ] && chmod +x "$f"
+done
+
+echo "[OK] set-firmware-defaults completed (default LAN IP kept at 192.168.1.1)"

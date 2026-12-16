@@ -1,3 +1,0 @@
-#!/bin/sh
-[ -x /etc/init.d/ppe-offload ] && /etc/init.d/ppe-offload enable
-exit 0

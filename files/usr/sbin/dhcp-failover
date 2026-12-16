@@ -1,0 +1,137 @@
+#!/bin/sh
+# 主 DNS/DHCP 服务器探活与自动接管守护进程
+#
+# 工作逻辑：
+#   - 周期性探测 primary_host:primary_port（默认 192.168.1.2:53）；
+#   - 主节点健康（连续达 recover_threshold 次）：将 dhcp.<section>.ignore 置 1（光猫退居备机，不抢 DHCP）；
+#   - 主节点失联（连续达 fail_threshold 次）：将 dhcp.<section>.ignore 置 0、设短租期（默认 5m）、
+#     按需调整 DHCP Option 6，并重载 dnsmasq，由光猫无缝接管全屋 DHCP/DNS；
+#   - 仅在状态真正切换时写 UCI 与 reload dnsmasq，平时稳态运行零闪存写入。
+
+. /lib/functions.sh
+
+LOG_TAG="dhcp-failover"
+STATE_FILE="/tmp/dhcp-failover.state"
+
+log() {
+	logger -t "$LOG_TAG" "$*"
+}
+
+config_load dhcp_failover
+config_get_bool ENABLED main enabled 0
+config_get PRIMARY_HOST main primary_host "192.168.1.2"
+config_get PRIMARY_PORT main primary_port "53"
+config_get CHECK_INTERVAL main check_interval "15"
+config_get FAIL_THRESHOLD main fail_threshold "3"
+config_get RECOVER_THRESHOLD main recover_threshold "3"
+config_get PROBE_TIMEOUT main probe_timeout "2"
+config_get DHCP_SECTION main dhcp_section "lan"
+config_get FAILOVER_LEASETIME main failover_leasetime "5m"
+config_get FAILOVER_DNS main failover_dns ""
+
+[ "$ENABLED" -eq 1 ] || exit 0
+[ -n "$PRIMARY_HOST" ] || { log "primary_host is empty, exiting"; exit 1; }
+
+probe_primary() {
+	# 优先使用 bind-host 发送轻量 DNS 查询探测（对仅开 UDP 53 或 TCP+UDP 53 均有效）
+	if [ "$PRIMARY_PORT" = "53" ] && command -v host >/dev/null 2>&1; then
+		out=$(host -W "$PROBE_TIMEOUT" -t NS . "$PRIMARY_HOST" 2>&1)
+		case "$out" in
+			*"Using domain server:"*)
+				case "$out" in
+					*"timed out"*|*"no servers could be reached"*|*"connection refused"*)
+						return 1
+						;;
+					*)
+						return 0
+						;;
+				esac
+				;;
+		esac
+	fi
+
+	# 通用 TCP 端口探活回退（适配自定义端口或无 bind-host 场景）
+	if command -v nc >/dev/null 2>&1; then
+		nc -z -w "$PROBE_TIMEOUT" "$PRIMARY_HOST" "$PRIMARY_PORT" >/dev/null 2>&1 && return 0
+	fi
+
+	return 1
+}
+
+apply_standby() {
+	cur_ignore=$(uci -q get "dhcp.${DHCP_SECTION}.ignore" || echo "0")
+	if [ "$cur_ignore" != "1" ]; then
+		uci set "dhcp.${DHCP_SECTION}.ignore=1"
+		uci commit dhcp
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		log "primary ${PRIMARY_HOST}:${PRIMARY_PORT} healthy -> standby (dhcp.${DHCP_SECTION}.ignore=1)"
+	fi
+	printf 'standby\n' > "$STATE_FILE"
+}
+
+apply_takeover() {
+	changed=0
+	cur_ignore=$(uci -q get "dhcp.${DHCP_SECTION}.ignore" || echo "0")
+	if [ "$cur_ignore" != "0" ]; then
+		uci set "dhcp.${DHCP_SECTION}.ignore=0"
+		changed=1
+	fi
+
+	if [ -n "$FAILOVER_LEASETIME" ]; then
+		cur_lease=$(uci -q get "dhcp.${DHCP_SECTION}.leasetime" || echo "")
+		if [ "$cur_lease" != "$FAILOVER_LEASETIME" ]; then
+			uci set "dhcp.${DHCP_SECTION}.leasetime=${FAILOVER_LEASETIME}"
+			changed=1
+		fi
+	fi
+
+	if [ -n "$FAILOVER_DNS" ]; then
+		want_opt="6,${FAILOVER_DNS}"
+		cur_opts=$(uci -q get "dhcp.${DHCP_SECTION}.dhcp_option" || echo "")
+		case " $cur_opts " in
+			*" $want_opt "*) ;;
+			*)
+				# 仅替换已有 option 6，保留其它 dhcp_option（如 option 3 / 66 / 67）
+				for opt in $cur_opts; do
+					case "$opt" in
+						6,*) uci -q del_list "dhcp.${DHCP_SECTION}.dhcp_option=${opt}" ;;
+					esac
+				done
+				uci add_list "dhcp.${DHCP_SECTION}.dhcp_option=${want_opt}"
+				changed=1
+				;;
+		esac
+	fi
+
+	if [ "$changed" -eq 1 ]; then
+		uci commit dhcp
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1 || true
+		log "primary ${PRIMARY_HOST}:${PRIMARY_PORT} down -> takeover (dhcp.${DHCP_SECTION}.ignore=0, lease=${FAILOVER_LEASETIME})"
+	fi
+	printf 'takeover\n' > "$STATE_FILE"
+}
+
+state="init"
+fail_cnt=0
+ok_cnt=0
+
+log "started: monitoring ${PRIMARY_HOST}:${PRIMARY_PORT} every ${CHECK_INTERVAL}s (fail>=${FAIL_THRESHOLD}, recover>=${RECOVER_THRESHOLD})"
+
+while :; do
+	if probe_primary; then
+		fail_cnt=0
+		ok_cnt=$((ok_cnt + 1))
+		if [ "$state" = "init" ] || { [ "$state" != "standby" ] && [ "$ok_cnt" -ge "$RECOVER_THRESHOLD" ]; }; then
+			apply_standby
+			state="standby"
+		fi
+	else
+		ok_cnt=0
+		fail_cnt=$((fail_cnt + 1))
+		if [ "$state" != "takeover" ] && [ "$fail_cnt" -ge "$FAIL_THRESHOLD" ]; then
+			apply_takeover
+			state="takeover"
+		fi
+	fi
+	sleep "$CHECK_INTERVAL"
+done
