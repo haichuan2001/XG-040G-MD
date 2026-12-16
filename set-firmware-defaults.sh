@@ -9,6 +9,9 @@ for f in \
 	files/usr/sbin/dhcp-failover \
 	files/etc/init.d/dhcp-failover \
 	files/etc/uci-defaults/99-dhcp-failover \
+	files/usr/share/an7581-metrics-www/metrics \
+	files/etc/init.d/an7581-metrics \
+	files/etc/uci-defaults/99-an7581-metrics \
 	files/etc/uci-defaults/99-pon-identity; do
 	[ -f "$f" ] && chmod +x "$f"
 done

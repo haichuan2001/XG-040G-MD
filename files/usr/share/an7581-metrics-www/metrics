@@ -1,0 +1,303 @@
+#!/bin/sh
+# AN7581 / Nokia XG-040G-MD 全量只读 Prometheus 指标采集 CGI（零外部依赖，仅限 LAN :9100）
+# 覆盖：SoC 温度 / CPU / 内存 / 负载 / 闪存 / 网口速率与流量 / Conntrack /
+#       Airoha NPU (8核/mailbox/wdt) / PPE (流表/硬件字节/12项drop) / QDMA / ETH IRQ /
+#       XG-PON 光模块(SFF-8472) / PCS(FOM) / MAC & #49 MBI 自愈计数 / Datapath /
+#       PPPoE / DHCP-Failover / rtp2httpd
+
+printf 'Status: 200 OK\r\nContent-Type: text/plain; version=0.0.4; charset=utf-8\r\n\r\n'
+
+# 1. 系统基础：CPU / 负载 / 内存 / 运行时间 / SoC 温度 / overlay 闪存
+awk '
+BEGIN { hz = 100 }
+/^cpu[0-9]+ / {
+  cpu = $1
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"user\"} %.2f\n", cpu, $2 / hz
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"nice\"} %.2f\n", cpu, $3 / hz
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"system\"} %.2f\n", cpu, $4 / hz
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"idle\"} %.2f\n", cpu, $5 / hz
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"iowait\"} %.2f\n", cpu, $6 / hz
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"irq\"} %.2f\n", cpu, $7 / hz
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"softirq\"} %.2f\n", cpu, $8 / hz
+  printf "node_cpu_seconds_total{cpu=\"%s\",mode=\"steal\"} %.2f\n", cpu, $9 / hz
+}
+/^ctxt / { printf "node_context_switches_total %s\n", $2 }
+/^intr / { printf "node_intr_total %s\n", $2 }
+' /proc/stat 2>/dev/null
+
+awk '{ printf "node_load1 %s\nnode_load5 %s\nnode_load15 %s\n", $1, $2, $3 }' /proc/loadavg 2>/dev/null
+awk '{ printf "node_uptime_seconds %s\n", $1 }' /proc/uptime 2>/dev/null
+
+awk '
+/^MemTotal:/     { printf "node_memory_MemTotal_bytes %.0f\n", $2 * 1024 }
+/^MemFree:/      { printf "node_memory_MemFree_bytes %.0f\n", $2 * 1024 }
+/^MemAvailable:/ { printf "node_memory_MemAvailable_bytes %.0f\n", $2 * 1024 }
+/^Buffers:/      { printf "node_memory_Buffers_bytes %.0f\n", $2 * 1024 }
+/^Cached:/       { printf "node_memory_Cached_bytes %.0f\n", $2 * 1024 }
+/^Slab:/         { printf "node_memory_Slab_bytes %.0f\n", $2 * 1024 }
+' /proc/meminfo 2>/dev/null
+
+for z in /sys/class/thermal/thermal_zone*; do
+  [ -d "$z" ] || continue
+  zn=${z##*thermal_zone}
+  zt=$(cat "$z/type" 2>/dev/null || echo "zone$zn")
+  tv=$(cat "$z/temp" 2>/dev/null || echo "")
+  [ -n "$tv" ] && awk -v z="$zn" -v t="$zt" -v v="$tv" 'BEGIN { printf "node_thermal_zone_temp{zone=\"%s\",type=\"%s\"} %.3f\n", z, t, v / 1000 }'
+done
+
+df -k /overlay 2>/dev/null | awk 'NR==2 {
+  printf "node_filesystem_size_bytes{mountpoint=\"/overlay\"} %.0f\n", $2 * 1024
+  printf "node_filesystem_avail_bytes{mountpoint=\"/overlay\"} %.0f\n", $4 * 1024
+}'
+
+# 2. 全网口流量、链路状态、协商速率与 Conntrack
+awk -F'[: ]+' 'NR>2 {
+  i = 1
+  if ($1 == "") i = 2
+  dev = $i
+  if (dev == "" || dev == "lo") next
+  printf "node_network_receive_bytes_total{device=\"%s\"} %s\n", dev, $(i+1)
+  printf "node_network_receive_packets_total{device=\"%s\"} %s\n", dev, $(i+2)
+  printf "node_network_receive_errs_total{device=\"%s\"} %s\n", dev, $(i+3)
+  printf "node_network_receive_drop_total{device=\"%s\"} %s\n", dev, $(i+4)
+  printf "node_network_transmit_bytes_total{device=\"%s\"} %s\n", dev, $(i+9)
+  printf "node_network_transmit_packets_total{device=\"%s\"} %s\n", dev, $(i+10)
+  printf "node_network_transmit_errs_total{device=\"%s\"} %s\n", dev, $(i+11)
+  printf "node_network_transmit_drop_total{device=\"%s\"} %s\n", dev, $(i+12)
+}' /proc/net/dev 2>/dev/null
+
+for p in lan1 lan2 lan3 lan4 eth0 pon0 pppoe-wan br-lan br-iptv; do
+  [ -d "/sys/class/net/$p" ] || continue
+  st=$(cat "/sys/class/net/$p/operstate" 2>/dev/null || echo "unknown")
+  car=$(cat "/sys/class/net/$p/carrier" 2>/dev/null || echo "0")
+  up=0
+  [ "$st" = "up" ] || [ "$car" = "1" ] && up=1
+  printf 'node_network_up{device="%s"} %d\n' "$p" "$up"
+  spd=$(cat "/sys/class/net/$p/speed" 2>/dev/null || echo "")
+  case "$spd" in
+    ''|*[!0-9]*) ;;
+    *) printf 'node_network_speed_mbps{device="%s"} %s\n' "$p" "$spd" ;;
+  esac
+done
+
+ct_cur=$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo "")
+ct_max=$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo "")
+[ -n "$ct_cur" ] && printf 'node_nf_conntrack_entries %s\n' "$ct_cur"
+[ -n "$ct_max" ] && printf 'node_nf_conntrack_entries_limit %s\n' "$ct_max"
+if [ -r /proc/net/nf_conntrack ]; then
+  ct_off=$(grep -c 'OFFLOAD' /proc/net/nf_conntrack 2>/dev/null || echo 0)
+  printf 'airoha_conntrack_offload_entries %s\n' "$ct_off"
+fi
+
+# 3. Airoha NPU / PPE / QDMA / ETH 中断
+if [ -r /sys/kernel/debug/ppe/config ]; then
+  awk '/^npu_attached:/ { printf "airoha_npu_attached %d\n", $2 + 0 }' /sys/kernel/debug/ppe/config
+fi
+
+if [ -r /sys/kernel/debug/airoha_npu/info ]; then
+  awk '
+  /^firmware:/         { fw = $2 }
+  /^ppe_stats:/        { ps = $2 }
+  /^mailbox_errors:/   { printf "airoha_npu_mailbox_errors_total %s\n", $2 }
+  /^mailbox_timeouts:/ { printf "airoha_npu_mailbox_timeouts_total %s\n", $2 }
+  END {
+    if (fw != "") printf "airoha_npu_info{firmware=\"%s\",ppe_stats=\"%s\"} 1\n", fw, ps
+  }' /sys/kernel/debug/airoha_npu/info
+fi
+
+if [ -r /sys/kernel/debug/ppe/summary ]; then
+  awk '
+  /^IPv4 5T / { emit("IPv4_5T", $3, $4, $5, $6); next }
+  /^IPv4 3T / { emit("IPv4_3T", $3, $4, $5, $6); next }
+  /^IPv6 5T / { emit("IPv6_5T", $3, $4, $5, $6); next }
+  /^IPv6 3T / { emit("IPv6_3T", $3, $4, $5, $6); next }
+  /^L2B /     { emit("L2B",     $2, $3, $4, $5); next }
+  /^DS-LITE / { emit("DS-LITE", $2, $3, $4, $5); next }
+  /^6RD /     { emit("6RD",     $2, $3, $4, $5); next }
+  /^offload drops:/ { in_drops = 1; next }
+  in_drops && NF == 2 {
+    printf "airoha_ppe_offload_drops_total{reason=\"%s\"} %s\n", $1, $2
+    drops_sum += $2
+  }
+  END {
+    if (in_drops) printf "airoha_ppe_offload_drops_sum_total %.0f\n", drops_sum
+  }
+  function emit(t, tot, bnd, pkt, byt) {
+    printf "airoha_ppe_entries_total{type=\"%s\"} %s\n", t, tot
+    printf "airoha_ppe_entries_bound{type=\"%s\"} %s\n", t, bnd
+    printf "airoha_ppe_packets_total{type=\"%s\"} %s\n", t, pkt
+    printf "airoha_ppe_bytes_total{type=\"%s\"} %s\n", t, byt
+  }' /sys/kernel/debug/ppe/summary
+fi
+
+if [ -r /sys/kernel/debug/airoha_eth/qdma ]; then
+  awk '
+  /^qdma[0-9]+ / {
+    flush_qdma()
+    q = $1; tx_stopped = 0; tx_used = 0; rx_used = 0; rx_queues = 0
+    next
+  }
+  /^[[:space:]]+txq[0-9]+/ {
+    for (i = 2; i <= NF; i++) {
+      if ($i ~ /^used=/)    tx_used += substr($i, 6) + 0
+      if ($i ~ /^stopped=/) if ((substr($i, 9) + 0) != 0) tx_stopped++
+    }
+  }
+  /^[[:space:]]+rxq[0-9]+/ {
+    rx_queues++
+    for (i = 2; i <= NF; i++) {
+      if ($i ~ /^used=/) rx_used += substr($i, 6) + 0
+    }
+  }
+  END { flush_qdma() }
+  function flush_qdma() {
+    if (q == "") return
+    printf "airoha_qdma_tx_stopped_queues{qdma=\"%s\"} %d\n", q, tx_stopped
+    printf "airoha_qdma_tx_used_descriptors{qdma=\"%s\"} %d\n", q, tx_used
+    printf "airoha_qdma_rx_used_descriptors{qdma=\"%s\"} %d\n", q, rx_used
+    printf "airoha_qdma_rx_queues{qdma=\"%s\"} %d\n", q, rx_queues
+  }' /sys/kernel/debug/airoha_eth/qdma
+fi
+
+awk '
+/airoha_eth\.[0-9]+/ {
+  name = $NF
+  sum = $2 + $3 + $4 + $5
+  printf "airoha_eth_interrupts_total{irq=\"%s\"} %.0f\n", name, sum
+}
+/airoha-npu-wdt/ { wdt += $2 + $3 + $4 + $5 }
+/airoha-npu-mbox/ { mbox += $2 + $3 + $4 + $5 }
+/airoha-xpon-phy/ { xphy += $2 + $3 + $4 + $5 }
+END {
+  printf "airoha_npu_wdt_interrupts_total %.0f\n", wdt
+  printf "airoha_npu_mbox_interrupts_total %.0f\n", mbox
+  printf "airoha_pon_phy_interrupts_total %.0f\n", xphy
+}' /proc/interrupts 2>/dev/null
+
+# 4. XG-PON 光模块(SFF-8472) / 线路 / 注册 / 加密 / PCS / MAC(#49 MBI) / Datapath
+PON_DIR="/sys/kernel/debug/airoha-xpon-pon0"
+if [ -d "$PON_DIR" ]; then
+  if [ -r "$PON_DIR/frontend" ]; then
+    awk '
+    function hex2dec(h,   s, i, c, v, pos) {
+      s = tolower(h)
+      sub(/^0x/, "", s)
+      v = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        pos = index("0123456789abcdef", c)
+        if (pos > 0) v = v * 16 + (pos - 1)
+      }
+      return v
+    }
+    function s16(u) { return (u >= 32768) ? (u - 65536) : u }
+    function mw_to_dbm(raw,   mw) {
+      if (raw <= 0) return -40.0
+      mw = raw * 0.0001
+      return 10.0 * log(mw) / log(10)
+    }
+    /^error:/            { printf "airoha_pon_frontend_error %d\n", $2 + 0 }
+    /^calibration:/      { printf "airoha_pon_frontend_calibration_ready %d\n", ($2 == "ready" ? 1 : 0) }
+    /^tx_gate_enabled:/  { printf "airoha_pon_tx_gate_enabled %d\n", $2 + 0 }
+    /^tx_path_ready:/    { printf "airoha_pon_tx_path_ready %d\n", $2 + 0 }
+    /^temperature_8472:/ { printf "airoha_pon_optical_temperature_celsius %.2f\n", s16(hex2dec($2)) / 256.0 }
+    /^voltage_8472:/     { printf "airoha_pon_optical_voltage_volts %.4f\n", hex2dec($2) * 0.0001 }
+    /^tx_bias_8472:/     { printf "airoha_pon_optical_tx_bias_ma %.3f\n", hex2dec($2) * 0.002 }
+    /^tx_power_8472:/    { printf "airoha_pon_optical_tx_power_dbm %.2f\n", mw_to_dbm(hex2dec($2)) }
+    /^rx_power_8472:/    { printf "airoha_pon_optical_rx_power_dbm %.2f\n", mw_to_dbm(hex2dec($2)) }
+    ' "$PON_DIR/frontend"
+  fi
+
+  if [ -r "$PON_DIR/line" ]; then
+    awk '
+    /^active_mode:/          { mode = $2 }
+    /^lifecycle:/            { life = $2 }
+    /^last_start_error:/     { printf "airoha_pon_last_start_error %d\n", $2 + 0 }
+    /^optical_signal:/       { printf "airoha_pon_optical_signal %d\n", $2 + 0 }
+    /^rx_active:/            { printf "airoha_pon_rx_active %d\n", $2 + 0 }
+    /^upstream_tx_armed:/    { printf "airoha_pon_upstream_tx_armed %d\n", $2 + 0 }
+    /^data_path_configured:/ { printf "airoha_pon_data_path_configured %d\n", $2 + 0 }
+    /^service_ready:/        { printf "airoha_pon_service_ready %d\n", $2 + 0 }
+    /^rx_start_count:/       { printf "airoha_pon_rx_start_total %s\n", $2 }
+    END {
+      if (mode != "") printf "airoha_pon_line_info{mode=\"%s\",lifecycle=\"%s\"} 1\n", mode, life
+    }' "$PON_DIR/line"
+  fi
+
+  if [ -r "$PON_DIR/registration" ]; then
+    awk '
+    /^onu_state:/        { printf "airoha_pon_onu_state_o5 %d\n", ($2 == "O5" ? 1 : 0) }
+    /^onu_id:/           { printf "airoha_pon_onu_id %d\n", $2 + 0 }
+    /^ploamd_accepted:/  { printf "airoha_pon_ploamd_accepted_total %s\n", $2 }
+    /^ploamd_rejected:/  { printf "airoha_pon_ploamd_rejected_total %s\n", $2 }
+    ' "$PON_DIR/registration"
+  fi
+
+  if [ -r "$PON_DIR/crypto" ]; then
+    awk '/^active:/ { printf "airoha_pon_crypto_active %d\n", $2 + 0 }' "$PON_DIR/crypto"
+  fi
+
+  if [ -r "$PON_DIR/pcs" ]; then
+    awk '
+    /^signal_detected:/    { printf "airoha_pon_pcs_signal_detected %d\n", $2 + 0 }
+    /^freqdet_locked:/     { printf "airoha_pon_pcs_freqdet_locked %d\n", $2 + 0 }
+    /^calibration_error:/  { printf "airoha_pon_pcs_calibration_error %d\n", $2 + 0 }
+    /^calibration_runs:/   { printf "airoha_pon_pcs_calibration_runs_total %s\n", $2 }
+    /^eo_fom:/             { printf "airoha_pon_pcs_eo_fom %s\n", $2 }
+    /^phy_ready:/          { printf "airoha_pon_pcs_phy_ready %d\n", $2 + 0 }
+    /^xgtc_sync:/          { printf "airoha_pon_xgtc_in_sync %d\n", ($2 == "in-sync" ? 1 : 0) }
+    ' "$PON_DIR/pcs"
+  fi
+
+  if [ -r "$PON_DIR/mac" ]; then
+    awk '
+    function hex2dec(h,   s, i, c, v, pos) {
+      s = tolower(h); sub(/^0x/, "", s); v = 0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1); pos = index("0123456789abcdef", c)
+        if (pos > 0) v = v * 16 + (pos - 1)
+      }
+      return v
+    }
+    /^fifo_error:/              { printf "airoha_pon_mac_fifo_error %.0f\n", hex2dec($2) }
+    /^tx_error:/                { printf "airoha_pon_mac_tx_error %.0f\n", hex2dec($2) }
+    /^rx_error:/                { printf "airoha_pon_mac_rx_error %.0f\n", hex2dec($2) }
+    /^mbi_header_overrun_irq:/  { printf "airoha_pon_mbi_header_overrun_irq_total %s\n", $2 }
+    /^mbi_payload_overrun_irq:/ { printf "airoha_pon_mbi_payload_overrun_irq_total %s\n", $2 }
+    /^mbi_reset:/               { printf "airoha_pon_mbi_reset_total %s\n", $2 }
+    ' "$PON_DIR/mac"
+  fi
+
+  if [ -r "$PON_DIR/datapath" ]; then
+    awk '
+    /^tx_packets_submitted:/   { printf "airoha_pon_datapath_tx_submitted_total %s\n", $2 }
+    /^tx_packets_completed:/   { printf "airoha_pon_datapath_tx_completed_total %s\n", $2 }
+    /^tx_packets_dropped:/     { printf "airoha_pon_datapath_tx_dropped_total %s\n", $2 }
+    /^tx_no_mapping:/          { printf "airoha_pon_datapath_tx_no_mapping_total %s\n", $2 }
+    /^rx_packets_delivered:/   { printf "airoha_pon_datapath_rx_delivered_total %s\n", $2 }
+    /^rx_descriptors_dropped:/ { printf "airoha_pon_datapath_rx_descriptors_dropped_total %s\n", $2 }
+    /^rx_crc_errors:/          { printf "airoha_pon_datapath_rx_crc_errors_total %s\n", $2 }
+    /^channel_([0-9]+)_(tx|rx)_packets:/ {
+      split($1, a, "_")
+      printf "airoha_pon_datapath_channel_packets_total{channel=\"%s\",direction=\"%s\"} %s\n", a[2], a[3], $2
+    }' "$PON_DIR/datapath"
+  fi
+fi
+
+# 5. 业务状态：PPPoE / DHCP Failover / rtp2httpd
+pppoe_up=0
+ip -4 -o addr show dev pppoe-wan 2>/dev/null | grep -q 'inet ' && pppoe_up=1
+printf 'airoha_pppoe_up %d\n' "$pppoe_up"
+
+df_en=$(uci -q get dhcp_failover.main.enabled 2>/dev/null || echo 0)
+df_ign=$(uci -q get dhcp.lan.ignore 2>/dev/null || echo 0)
+df_st=$(cat /tmp/dhcp-failover.state 2>/dev/null || echo "disabled")
+df_takeover=0
+[ "$df_st" = "takeover" ] && df_takeover=1
+printf 'airoha_dhcp_failover_enabled %d\n' "${df_en:-0}"
+printf 'airoha_dhcp_failover_takeover %d\n' "$df_takeover"
+printf 'airoha_dhcp_lan_ignore %d\n' "${df_ign:-0}"
+
+rtp_up=0
+pgrep -x rtp2httpd >/dev/null 2>&1 && rtp_up=1
+printf 'airoha_rtp2httpd_up %d\n' "$rtp_up"

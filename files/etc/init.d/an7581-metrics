@@ -1,0 +1,25 @@
+#!/bin/sh /etc/rc.common
+# AN7581 全量只读 Prometheus 指标服务（原生 uhttpd CGI，仅绑定 LAN :9100）
+
+START=65
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	. /lib/functions/network.sh
+	local bind4
+	network_get_ipaddr bind4 "lan"
+	[ -n "$bind4" ] || bind4="$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)"
+	[ -n "$bind4" ] || bind4="192.168.1.1"
+
+	procd_open_instance
+	procd_set_param command /usr/sbin/uhttpd -f -c /dev/null -h /usr/share/an7581-metrics-www -x / -T 15 -p "${bind4}:9100"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param respawn
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_interface_trigger "lan"
+}
