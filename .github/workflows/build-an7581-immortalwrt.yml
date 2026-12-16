@@ -204,8 +204,10 @@ jobs:
           CONFIG_CCACHE \
           CONFIG_TARGET_airoha_an7581_DEVICE_nokia_xg-040g-md-ubi \
           CONFIG_PACKAGE_luci-app-onu \
-          CONFIG_PACKAGE_luci-app-naoki66-iptvserver \
+          CONFIG_PACKAGE_luci-app-airoha-npu \
+          CONFIG_PACKAGE_luci-app-rtp2httpd \
           CONFIG_PACKAGE_rtp2httpd \
+          CONFIG_PACKAGE_luci-theme-argon \
           CONFIG_PACKAGE_luci-app-upnp; do
           grep -q "^${sym}=y$" .config || {
             echo "::error::关键配置 ${sym}=y 被 defconfig 丢弃，请检查配置与 feeds"

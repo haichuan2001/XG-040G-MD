@@ -16,10 +16,10 @@
 | 默认管理地址 | `192.168.1.1` |
 | 硬件加速 | 原生 PPE/NPU PPPoE 上行卸载（`9996`）+ 桥接/组播 L2B（`9995`/`9999-18`）+ PPE2 IPv6 SMAC & DSA FE MAC 范围 & `fw4` 叠层下钻（`PR #132`）+ NPU mailbox 串行化（`9999-44`） |
 | PON 驱动与稳定性 | `pbs05/openwrt-pon-drivers` + [#49 补丁](patches/airoha-xpon/0001-xgpon-queue-mac-epoch-reset-on-mbi-rx-overrun-storm.patch)（XG-PON MBI RX overrun 风暴自动 MAC epoch 复位） |
-| PON / NPU 界面 | `luci-app-onu`、`luci-app-pon-status`、`luci-app-naoki66-overview`、`luci-app-airoha-npu` |
-| IPTV | `luci-app-onu`（按需指定 IPTV 口或单线复用，不浪费 1G 口）+ `luci-app-naoki66-iptvserver`（`rtp2httpd` 零拷贝组播转单播 / RTSP 回看 / M3U / `:7088`） |
+| PON / NPU 界面 | `luci-app-onu`、`luci-app-pon-status`、`luci-app-airoha-npu` |
+| IPTV | `luci-app-onu`（按需指定 IPTV 口或单线复用，不浪费 1G 口）+ `luci-app-rtp2httpd` / `rtp2httpd`（零拷贝组播转单播 / RTSP 回看 / M3U / `:7088`） |
 | 备 DHCP / DNS | 原生 `dnsmasq-full` + 内置通用探活接管服务 `dhcp-failover`（默认关闭，见 [docs/dhcp-failover.md](docs/dhcp-failover.md)） |
-| 基础运维 | `luci-app-upnp`、`luci-app-ttyd`、`luci-app-arpbind`、`luci-app-firewall`、`luci-theme-naoki66`、`conntrack`、`tcpdump`、`ethtool-full` |
+| 基础运维 | `luci-app-upnp`、`luci-app-ttyd`、`luci-app-arpbind`、`luci-app-firewall`、`luci-theme-argon`、`conntrack`、`tcpdump`、`ethtool-full` |
 | 已裁剪 | `dae`、内核 BTF/DebugInfo、`openclash`/`ruby`、`honk`、`mosdns`、`lucky`、`easytier`、`zerotier`、`pushbot`、`pbr`、`ddns`、`samba4`、`diskman`、`sqm` |
 
 > PON 序列号和 LOID/LOID 密码与运营商绑定，本仓库不写任何个人敏感默认值。
