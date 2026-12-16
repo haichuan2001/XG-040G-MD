@@ -43,8 +43,9 @@
 └── docs/
 ```
 
-## 云编译
+## 云编译与自动发版
 
-GitHub Actions → **Build ImmortalWrt Firmware (AN7581)** → **Run workflow**。
+- **定时构建**：每月 1 日北京时间 `08:17`（`cron: "17 0 1 * *"`）自动同步上游编译并创建 GitHub Release（附带本仓库/上游变更日志、补丁清单与 SHA256，保留最近 3 个 Release）。
+- **手动触发**：GitHub Actions → **Build ImmortalWrt Firmware (AN7581)** → **Run workflow**（默认开启 Release 发布）。
 
-因已关闭 `CONFIG_KERNEL_DEBUG_INFO_BTF` 并裁掉 `dae`/`openclash`/`honk` 等大包，无需从源码编译 LLVM 22，首次构建时间大幅缩短。产物位于 `bin/targets/airoha/an7581/` 下的 `*-nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb`。
+因已关闭 `CONFIG_KERNEL_DEBUG_INFO_BTF`、改用宿主 LLVM 并裁掉 `dae`/`openclash`/`honk` 等大包，无需从源码编译 LLVM 22。产物为可直接刷机的 `*-nokia_xg-040g-md-ubi-squashfs-sysupgrade.itb`、`immortalwrt-XG-040G-MD.tar.zst` 与 `sha256sums.txt`。

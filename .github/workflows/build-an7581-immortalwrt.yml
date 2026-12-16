@@ -3,11 +3,14 @@
 # 目标设备: Nokia XG-040G-MD (Airoha AN7581, UBI)
 # 源码来源: https://github.com/naoki66/ImmortalWrt-for-Gemtek-brightspeed.git (master)
 # PON 驱动: https://github.com/pbs05/openwrt-pon-drivers.git (+ #49 MBI 自愈补丁)
-# 触发方式: 手动触发 (workflow_dispatch)
+# 触发方式: 每月 1 日定时自动构建并发布 Release，或手动触发 (workflow_dispatch)
 # ============================================================
 
 name: Build ImmortalWrt Firmware (AN7581)
 on:
+  # 每月 1 日 00:17 UTC（北京时间每月 1 日 08:17，避开整点队列高峰）自动编译并发布 Release
+  schedule:
+    - cron: "17 0 1 * *"
   workflow_dispatch:
     inputs:
       clean_dl_cache:
@@ -344,7 +347,7 @@ jobs:
     name: Create Release
     runs-on: ubuntu-latest
     needs: build
-    if: needs.build.result == 'success' && !cancelled() && inputs.release
+    if: needs.build.result == 'success' && !cancelled() && (github.event_name == 'schedule' || inputs.release)
 
     permissions:
       contents: write
