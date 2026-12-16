@@ -218,6 +218,10 @@ jobs:
           echo "::error::CONFIG_KERNEL_DEBUG_INFO_BTF=y 被意外启用，会触发漫长的 LLVM/BTF 编译"
           exit 1
         fi
+        if grep -q '^CONFIG_USE_LLVM_BUILD=y$' .config; then
+          echo "::error::CONFIG_USE_LLVM_BUILD=y 被意外启用，会从源码编译整套 LLVM（应使用 CONFIG_BPF_TOOLCHAIN_HOST=y）"
+          exit 1
+        fi
 
         "$GITHUB_WORKSPACE/$SCRIPT_SET_FIRMWARE_DEFAULTS"
 
