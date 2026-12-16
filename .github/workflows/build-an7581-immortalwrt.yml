@@ -19,9 +19,9 @@ on:
         type: boolean
         default: false
       release:
-        description: 编译成功后创建 GitHub Release（默认关闭，关闭时只保留 artifact）
+        description: 编译成功后自动创建 GitHub Release 并生成变更说明（默认开启）
         type: boolean
-        default: false
+        default: true
 
 env:
   REPO_URL: https://github.com/naoki66/ImmortalWrt-for-Gemtek-brightspeed.git
@@ -58,6 +58,8 @@ jobs:
 
     - name: Checkout
       uses: actions/checkout@main
+      with:
+        fetch-depth: 0
 
     - name: Install build dependencies
       env:
@@ -86,7 +88,7 @@ jobs:
       run: |
         echo "Free space:"
         df -hT $PWD
-        git clone --depth 1 "$REPO_URL" -b "$REPO_BRANCH" openwrt
+        git clone --depth 10 "$REPO_URL" -b "$REPO_BRANCH" openwrt
         ln -sf /srcdir/openwrt "$GITHUB_WORKSPACE/openwrt"
         raw="$(grep -m1 -F 'VERSION_NUMBER:=$(if ' openwrt/include/version.mk || true)"
         ver="${raw%)}"
@@ -244,17 +246,84 @@ jobs:
       if: (!cancelled())
       run: df -hT
 
-    - name: Organize firmware files
+    - name: Organize firmware files and generate release notes
       id: organize
       if: (!cancelled())
       run: |
         echo "DEVICE=$DEVICE_NAME" >> "$GITHUB_ENV"
-        mkdir -p "release/$DEVICE_NAME"
+        mkdir -p "release/$DEVICE_NAME" release-meta
         for f in openwrt/bin/targets/airoha/${SUBTARGET}/*.bin openwrt/bin/targets/airoha/${SUBTARGET}/*.itb; do
           [ -e "$f" ] || continue
           cp "$f" "release/$DEVICE_NAME/"
         done
         ls -l "release/$DEVICE_NAME"
+
+        # 采集上游与本仓库精确版本及变更说明
+        build_time="$(date '+%Y-%m-%d %H:%M %Z')"
+        base_sha="$(git -C openwrt rev-parse --short HEAD 2>/dev/null || echo unknown)"
+        base_date="$(git -C openwrt log -1 --format=%cs 2>/dev/null || echo unknown)"
+        pon_sha="$(git -C openwrt/feeds/pon_drivers rev-parse --short HEAD 2>/dev/null || echo unknown)"
+        pon_date="$(git -C openwrt/feeds/pon_drivers log -1 --format=%cs 2>/dev/null || echo unknown)"
+        kver="$(ls "openwrt/build_dir/target-aarch64_cortex-a53_musl/linux-airoha_${SUBTARGET}" 2>/dev/null | grep -m1 '^linux-' | sed 's/^linux-//' || true)"
+        kver="${kver:-6.18}"
+        repo_sha="$(git rev-parse --short HEAD)"
+        prev_tag="$(git tag --list '*XG-040G-MD*' --sort=-creatordate | head -n 1 || true)"
+
+        {
+          echo "## Nokia XG-040G-MD (Airoha AN7581, UBI) 精简固件"
+          echo ""
+          echo "| 项目 | 版本 / 说明 |"
+          echo "| --- | --- |"
+          echo "| 构建时间 | \`${build_time}\` |"
+          echo "| 本仓库提交 | \`${repo_sha}\` |"
+          echo "| 内核版本 | Linux \`${kver}\` |"
+          echo "| 上游底座 | [naoki66/ImmortalWrt-for-Gemtek-brightspeed](https://github.com/naoki66/ImmortalWrt-for-Gemtek-brightspeed) \`${base_sha}\` (${base_date}) |"
+          echo "| PON 驱动 | [pbs05/openwrt-pon-drivers](https://github.com/pbs05/openwrt-pon-drivers) \`${pon_sha}\` (${pon_date}) + \`#49\` MBI 自动复位补丁 |"
+          echo "| 默认地址 / 主题 | \`192.168.1.1\` / \`luci-theme-argon\` |"
+          echo ""
+          echo "### 本仓库变更（已处理的问题与功能）"
+          echo ""
+          if [ -n "$prev_tag" ] && git rev-parse -q --verify "$prev_tag" >/dev/null 2>&1; then
+            echo "> 对比上一版本 \`${prev_tag}\`："
+            echo ""
+            changes="$(git log "${prev_tag}..HEAD" --no-merges --pretty=format:'- %s (`%h`, %cs)')"
+            if [ -n "$changes" ]; then
+              printf '%s\n' "$changes"
+            else
+              echo "- 无新增本仓库提交（同步上游最新代码重新构建）"
+            fi
+          else
+            git log -n 10 --no-merges --pretty=format:'- %s (`%h`, %cs)'
+            echo ""
+          fi
+          echo ""
+          echo "### 已内置的核心修复与特性"
+          echo ""
+          echo "- **PPPoE + PPE/NPU 双栈硬件加速**：上游 \`9995\`/\`9996\`（\`ARPHRD_PPP\`→\`pon0\`）、\`9999-18\`（桥接 L2B）、\`PR #132\`（PPE2 IPv6 动态 SMAC / DSA FE MAC 范围 / \`fw4\` 叠层下钻）与 \`9999-44\`（NPU mailbox 串行化）。"
+          echo "- **XG-PON 长时间断网自愈**：注入 \`#49\` 补丁，出现 MBI RX overrun 风暴时自动触发 MAC epoch 复位恢复（不再死锁），并在 \`/sys/kernel/debug/airoha-xpon-pon0/mac\` 暴露 \`mbi_reset\` 计数。"
+          echo "- **IPTV & 组播转单播**：\`luci-app-onu\`（不浪费 1G 口，支持专口/单线复用）+ \`rtp2httpd\` / \`luci-app-rtp2httpd\`（\`:7088\` 零拷贝组播转单播 / M3U / RTSP）。"
+          echo "- **主 DNS/DHCP 离线自动接管**：内置 \`dhcp-failover\`（出厂默认关闭，启用后探测主节点失联自动切短租期接管，恢复自动交还）。"
+          echo "- **AN7581 全量 Prometheus 指标**：内置零依赖 \`an7581-metrics\`（仅监听 LAN \`:9100\`，采集 SoC 温度、NPU/PPE/QDMA、Frame Engine PSE/GDM/CDM、SFF-8472 光模块与 MBI 计数）。"
+          echo ""
+          echo "### 上游底座近期提交（最近 5 条）"
+          echo ""
+          git -C openwrt log -n 5 --no-merges --pretty=format:'- %s (`%h`, %cs)' || true
+          echo ""
+          echo ""
+          echo "### 已应用自定义驱动补丁"
+          echo ""
+          for p in patches/airoha-xpon/*.patch; do
+            [ -f "$p" ] && echo "- \`$(basename "$p")\`"
+          done
+          echo ""
+          echo "### 产物校验 (SHA256)"
+          echo ""
+          echo '```text'
+          (cd "release/$DEVICE_NAME" && sha256sum *) || true
+          echo '```'
+        } > release-meta/release-notes.md
+
+        cat release-meta/release-notes.md
         echo "status=success" >> "$GITHUB_OUTPUT"
 
     - name: Upload firmware directory
@@ -263,6 +332,13 @@ jobs:
       with:
         name: ImmortalWrt_${{ env.FW_VERSION }}_${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: release/${{ env.DEVICE }}
+
+    - name: Upload release notes metadata
+      uses: actions/upload-artifact@main
+      if: steps.organize.outputs.status == 'success' && !cancelled()
+      with:
+        name: release-meta
+        path: release-meta/release-notes.md
 
   release:
     name: Create Release
@@ -280,27 +356,38 @@ jobs:
         with:
           path: artifacts
 
-      - name: Package firmware by device
+      - name: Package firmware and collect release files
         run: |
           mkdir -p release
-          for d in artifacts/*/; do
+          for d in artifacts/ImmortalWrt_*/; do
             [ -d "$d" ] || continue
             name="$(basename "$d")"
             device="$(echo "$name" | sed -E 's/^ImmortalWrt_[^_]*_//; s/_[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}$//')"
             tar --zstd -cf "release/immortalwrt-${device}.tar.zst" -C "$d" .
+            # 同时平铺提供可直接刷机的 sysupgrade.itb 镜像与校验文件
+            for f in "$d"*.itb "$d"*.bin; do
+              [ -e "$f" ] || continue
+              cp "$f" release/
+            done
             echo "Packaged $device -> release/immortalwrt-${device}.tar.zst"
           done
-          ls -l release/
+          (cd release && sha256sum * > /tmp/sha256sums.txt && mv /tmp/sha256sums.txt sha256sums.txt)
+          ls -lh release/
 
-      - name: Generate release tag
+      - name: Generate release tag and notes
         id: tag
         run: |
-          first="$(ls -1 artifacts | head -1)"
+          first="$(ls -1d artifacts/ImmortalWrt_* | head -1 | xargs basename)"
           [[ "$first" =~ ^ImmortalWrt_([0-9A-Za-z.-]+)_(.+)_([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2})$ ]] || { echo "::error::artifact 名不符合命名约定: $first"; exit 1; }
           fw="${BASH_REMATCH[1]}"
           ts="${BASH_REMATCH[3]}"
           echo "release_tag=ImmortalWrt_${fw}_${DEVICE_NAME}_${ts}" >> "$GITHUB_OUTPUT"
-          echo "ImmortalWrt ${fw} for Nokia XG-040G-MD (Airoha AN7581, slim naoki66 base + MBI reset)" > release.txt
+          echo "release_name=XG-040G-MD ${ts} (${fw})" >> "$GITHUB_OUTPUT"
+          if [ -f artifacts/release-meta/release-notes.md ]; then
+            cp artifacts/release-meta/release-notes.md release.txt
+          else
+            echo "ImmortalWrt ${fw} for Nokia XG-040G-MD (Airoha AN7581, slim naoki66 base + MBI reset)" > release.txt
+          fi
           echo "status=success" >> "$GITHUB_OUTPUT"
 
       - name: Upload firmware to release
@@ -309,8 +396,9 @@ jobs:
         if: steps.tag.outputs.status == 'success' && !cancelled()
         with:
           tag_name: ${{ steps.tag.outputs.release_tag }}
+          name: ${{ steps.tag.outputs.release_name }}
           body_path: release.txt
-          files: release/*.tar.zst
+          files: release/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 

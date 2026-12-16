@@ -19,6 +19,7 @@
 | PON / NPU 界面 | `luci-app-onu`、`luci-app-pon-status`、`luci-app-airoha-npu` |
 | IPTV | `luci-app-onu`（按需指定 IPTV 口或单线复用，不浪费 1G 口）+ `luci-app-rtp2httpd` / `rtp2httpd`（零拷贝组播转单播 / RTSP 回看 / M3U / `:7088`） |
 | 备 DHCP / DNS | 原生 `dnsmasq-full` + 内置通用探活接管服务 `dhcp-failover`（默认关闭，见 [docs/dhcp-failover.md](docs/dhcp-failover.md)） |
+| 硬件监控指标 | 零依赖 `an7581-metrics`（仅监听 LAN `:9100`，采集 SoC 温度 / NPU / PPE / QDMA / Frame Engine PSE·GDM·CDM / SFF-8472 光模块 / MBI 计数） |
 | 基础运维 | `luci-app-upnp`、`luci-app-ttyd`、`luci-app-arpbind`、`luci-app-firewall`、`luci-theme-argon`、`conntrack`、`tcpdump`、`ethtool-full` |
 | 已裁剪 | `dae`、内核 BTF/DebugInfo、`openclash`/`ruby`、`honk`、`mosdns`、`lucky`、`easytier`、`zerotier`、`pushbot`、`pbr`、`ddns`、`samba4`、`diskman`、`sqm` |
 
