@@ -212,6 +212,8 @@ jobs:
           CONFIG_PACKAGE_luci-app-airoha-npu \
           CONFIG_PACKAGE_luci-app-rtp2httpd \
           CONFIG_PACKAGE_rtp2httpd \
+          CONFIG_PACKAGE_easytier \
+          CONFIG_PACKAGE_luci-app-easytier \
           CONFIG_PACKAGE_luci-theme-argon \
           CONFIG_PACKAGE_luci-app-upnp; do
           grep -q "^${sym}=y$" .config || {
@@ -307,6 +309,7 @@ jobs:
           echo "- **IPTV & 组播转单播**：\`luci-app-onu\`（不浪费 1G 口，支持专口/单线复用）+ \`rtp2httpd\` / \`luci-app-rtp2httpd\`（\`:7088\` 零拷贝组播转单播 / M3U / RTSP）。"
           echo "- **主 DNS/DHCP 离线自动接管**：内置 \`dhcp-failover\`（出厂默认关闭，启用后探测主节点失联自动切短租期接管，恢复自动交还）。"
           echo "- **AN7581 全量 Prometheus 指标**：内置零依赖 \`an7581-metrics\`（仅监听 LAN \`:9100\`，采集 SoC 温度、NPU/PPE/QDMA、Frame Engine PSE/GDM/CDM、SFF-8472 光模块与 MBI 计数）。"
+          echo "- **异地组网**：内置 \`easytier\` 与 \`luci-app-easytier\`（含中文语言包与 \`kmod-tun\`）。"
           echo ""
           echo "### 上游底座近期提交（最近 5 条）"
           echo ""
